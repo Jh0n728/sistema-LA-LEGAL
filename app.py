@@ -6,13 +6,16 @@ from sqlalchemy import create_engine
 from sqlalchemy.pool import NullPool
 
 from busqueda import asegurar_busqueda, limpiar
-from resaltar import SQL_REQUIERE_HOJA, TEXTO_CONTROL, marcar_pendientes, resaltar
+from resaltar import SQL_REQUIERE_HOJA, TEXTO_CONTROL, marcar_pendientes
 
 # Configuración de la página (DEBE SER LO PRIMERO)
 st.set_page_config(page_title="Sistema de Revisión de Pagos", layout="wide")
 
 # Directorio base donde se encuentran las bases de datos
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+
+ESTILO_PENDIENTE_HOJA = "background-color: rgba(255, 193, 7, 0.30)"
+ESTILO_MARCADO_USUARIO = "background-color: rgba(56, 189, 248, 0.32)"
 
 
 @st.cache_resource
@@ -27,13 +30,41 @@ def conectar_db(db_name):
     return engine
 
 
+def _clave_fila(row):
+    return (
+        str(row.get("Fecha") or ""),
+        str(row.get("N° Depósito") or ""),
+        str(row.get("Nombre Completo") or ""),
+        str(row.get("Monto (Bs)") or ""),
+    )
+
+
+def _estilo_tabla(df, mask_pend, claves_marcadas):
+    def _aplicar_fila(fila):
+        estilos = []
+        pend = bool(mask_pend.loc[fila.name])
+        marcado = _clave_fila(fila) in claves_marcadas
+        for col in df.columns:
+            if col == "Marcar":
+                estilos.append(ESTILO_MARCADO_USUARIO if marcado else "")
+            elif marcado:
+                estilos.append(ESTILO_MARCADO_USUARIO)
+            elif pend:
+                estilos.append(ESTILO_PENDIENTE_HOJA)
+            else:
+                estilos.append("")
+        return estilos
+
+    return df.style.apply(_aplicar_fila, axis=1)
+
+
 # --- BARRA LATERAL ---
 st.sidebar.title("Revisión de Pagos")
 st.sidebar.markdown("---")
 
 modo = st.sidebar.radio("Modo", ["Consulta de pagos", "Verificar kardex"])
 if modo == "Verificar kardex":
-    from kardex import pantalla_verificar
+    from kardex_2 import pantalla_verificar
     pantalla_verificar(conectar_db)
     st.stop()
 
@@ -53,31 +84,27 @@ nombre_cuenta_visible = "Cuenta 33" if "33" in cuenta_seleccionada else "Cuenta 
 st.title(f"Consulta de Pagos - {nombre_cuenta_visible}")
 st.markdown("Escriba los criterios de búsqueda y presione **Enter** para filtrar los datos.")
 
-# --- SECCIÓN DE FILTROS EN TIEMPO REAL ---
+# --- SECCIÓN DE FILTROS COMPACTA ---
 st.markdown("### Búsqueda y Filtros")
 
-col_busq, col_monto, col_fecha = st.columns(3)
+col_busq, col_monto, col_fecha = st.columns([2, 1.3, 1.3])
 
 with col_busq:
-    busqueda = st.text_input("Escriba el Nombre o N° de Depósito (Presione Enter):", placeholder="Ej: Juan Pérez o 15271987")
-    st.markdown("**Filtro Especial de Control:**")
-    solo_sin_hoja = st.checkbox("Mostrar SOLO depósitos que necesitan Hoja de Ruta y aún no la tienen")
+    busqueda = st.text_input(
+        "Nombre, apellido o N° de depósito (Presione Enter):",
+        placeholder="Ej: Juan Pérez o 15271987"
+    )
+    solo_sin_hoja = st.checkbox("Solo depósitos que necesitan Hoja de Ruta y no la tienen")
 
 with col_monto:
-    st.markdown("**Filtrar por Monto:**")
-
     tipo_filtro_monto = st.selectbox(
-        "Modo de filtro de monto",
-        ["Desactivado", "Monto Exacto", "Rango (Mín - Máx)"],
-        label_visibility="collapsed"
+        "Filtrar por Monto:",
+        ["Desactivado", "Monto Exacto", "Rango (Mín - Máx)"]
     )
-
     monto_buscado = 0.0
     monto_min, monto_max = 0.0, 0.0
-
     if tipo_filtro_monto == "Monto Exacto":
         monto_buscado = st.number_input("Monto exacto en Bs:", value=0.0, step=10.0)
-
     elif tipo_filtro_monto == "Rango (Mín - Máx)":
         col_min, col_max = st.columns(2)
         with col_min:
@@ -86,21 +113,26 @@ with col_monto:
             monto_max = st.number_input("Máximo Bs:", value=5000.0, step=50.0)
 
 with col_fecha:
-    st.markdown("**Filtrar por Fechas:**")
-    filtrar_fecha = st.checkbox("Activar filtro de fechas")
-
-    fecha_inicio = st.date_input(
-        "Desde la fecha:",
-        value=pd.to_datetime("2025-01-01").date(),
-        min_value=pd.to_datetime("2015-01-01").date(),
-        max_value=pd.to_datetime("2030-12-31").date()
-    )
-    fecha_fin = st.date_input(
-        "Hasta la fecha:",
-        value=pd.to_datetime("2026-12-31").date(),
-        min_value=pd.to_datetime("2015-01-01").date(),
-        max_value=pd.to_datetime("2030-12-31").date()
-    )
+    st.markdown("<div style='padding-top: 4px;'></div>", unsafe_allow_html=True)
+    filtrar_fecha = st.checkbox("Filtrar por fechas")
+    fecha_inicio = pd.to_datetime("2025-01-01").date()
+    fecha_fin = pd.to_datetime("2026-12-31").date()
+    if filtrar_fecha:
+        d1, d2 = st.columns(2)
+        with d1:
+            fecha_inicio = st.date_input(
+                "Desde:",
+                value=fecha_inicio,
+                min_value=pd.to_datetime("2015-01-01").date(),
+                max_value=pd.to_datetime("2030-12-31").date()
+            )
+        with d2:
+            fecha_fin = st.date_input(
+                "Hasta:",
+                value=fecha_fin,
+                min_value=pd.to_datetime("2015-01-01").date(),
+                max_value=pd.to_datetime("2030-12-31").date()
+            )
 
 st.markdown("---")
 
@@ -138,6 +170,9 @@ query_total = f"SELECT COUNT(*) AS total_registros, SUM(monto) AS total_monto FR
 query_tabla = f"SELECT * FROM pagos {where_sql} LIMIT 500"
 where_pend = (where_sql + " AND " if where_sql else "WHERE ") + SQL_REQUIERE_HOJA
 query_pend = f"SELECT COUNT(*) FROM pagos {where_pend}"
+
+if "depositos_marcados" not in st.session_state:
+    st.session_state["depositos_marcados"] = set()
 
 # --- RESULTADOS ---
 with st.container():
@@ -180,9 +215,57 @@ with st.container():
                     "obs": "Observaciones"
                 })
 
-                # Los vacíos se muestran en blanco (no "None") y el monto con 2 decimales
-                tabla = resaltar(df, mask_pend).format(na_rep="").format({"Monto (Bs)": "{:,.2f}"}, na_rep="")
-                st.dataframe(tabla, use_container_width=True, height=500)
+                df_editable = df.copy()
+                for col_txt in ["Fecha", "N° Depósito", "Nombre Completo", "Participante",
+                                "Hoja de Ruta", "Descripción", "Mes Declaración", "Fecha de Canje", "Observaciones"]:
+                    df_editable[col_txt] = df_editable[col_txt].fillna("").astype(str)
+                df_editable["Monto (Bs)"] = pd.to_numeric(df_editable["Monto (Bs)"], errors="coerce").fillna(0.0).map(lambda x: f"{x:,.2f}")
+
+                claves_marcadas = st.session_state["depositos_marcados"]
+                df_editable.insert(0, "Marcar", [_clave_fila(r) in claves_marcadas for _, r in df_editable.iterrows()])
+
+                col_modo_vis, col_limpiar = st.columns([2, 1])
+                with col_modo_vis:
+                    solo_marcados = st.checkbox("Mostrar solo depósitos marcados", value=False)
+                with col_limpiar:
+                    if claves_marcadas and st.button("Limpiar marcas"):
+                        st.session_state["depositos_marcados"] = set()
+                        st.rerun()
+
+                if solo_marcados:
+                    df_mostrar = df_editable[df_editable["Marcar"]].reset_index(drop=True)
+                    mask_mostrar = pd.Series(False, index=df_mostrar.index)
+                else:
+                    df_mostrar = df_editable.reset_index(drop=True)
+                    mask_mostrar = mask_pend.reset_index(drop=True)
+
+                cols_deshabilitadas = [c for c in df_mostrar.columns if c != "Marcar"]
+                editada = st.data_editor(
+                    _estilo_tabla(df_mostrar, mask_mostrar, claves_marcadas),
+                    column_config={
+                        "Marcar": st.column_config.CheckboxColumn("Marcar", help="Marca o resalta depósitos para identificar cuáles faltan o ya están revisados")
+                    },
+                    disabled=cols_deshabilitadas,
+                    use_container_width=True,
+                    height=500,
+                    hide_index=True,
+                    key=f"tabla_pagos_{cuenta_seleccionada}_{solo_marcados}_{len(df_mostrar)}"
+                )
+
+                # Sincronizar marcas seleccionadas por el usuario
+                nuevas_marcas = set(claves_marcadas)
+                for _, r_ed in editada.iterrows():
+                    k = _clave_fila(r_ed)
+                    if bool(r_ed["Marcar"]):
+                        nuevas_marcas.add(k)
+                    else:
+                        nuevas_marcas.discard(k)
+                if nuevas_marcas != claves_marcadas:
+                    st.session_state["depositos_marcados"] = nuevas_marcas
+                    st.rerun()
+
+                if st.session_state["depositos_marcados"]:
+                    st.caption(f"🔵 Depósitos marcados manualmente: {len(st.session_state['depositos_marcados'])}")
             else:
                 st.info("No hay transacciones registradas o ningún elemento coincide con el filtro aplicado.")
 

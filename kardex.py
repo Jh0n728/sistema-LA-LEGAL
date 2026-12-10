@@ -1,5 +1,5 @@
 """Verificación de kardex: PDF (uno o muchos participantes), captura/foto o texto pegado.
-Permite filtrar los pagos (nombre, depósito, fechas, montos) y cruzarlos con las dos bases."""
+Permite filtrar los pagos (nombre/depósito, fechas, montos) y cruzarlos con las dos bases."""
 import os
 import re
 from difflib import SequenceMatcher
@@ -25,6 +25,13 @@ def _monto(s):
     if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):  # 1.500 o 1,500 -> miles
         s = re.sub(r"[.,]", "", s)
     return float(s.replace(",", "."))
+
+
+def _fmt_bs(val):
+    num = round(float(pd.to_numeric(val, errors="coerce") or 0.0), 2)
+    if num.is_integer():
+        return f"{int(num):,} Bs"
+    return f"{num:,.2f} Bs"
 
 
 def parsear(texto):
@@ -68,15 +75,27 @@ def parsear(texto):
     return pd.DataFrame(filas, columns=COLS)
 
 
-def aplicar_filtros(df, nombre="", nro="", modo="Todos", exacto=0.0, mn=0.0, mx=0.0,
+def aplicar_filtros(df, nombre_o_nro="", nro="", modo="Todos", exacto=0.0, mn=0.0, mx=0.0,
                     usar_fecha=False, desde=None, hasta=None):
-    """Máscara de filas que cumplen todos los filtros. El nombre se busca sin importar el orden."""
+    """Máscara de filas que cumplen todos los filtros. En el campo de nombre/depósito permite buscar
+    por palabras del nombre (en cualquier orden) o por número de depósito."""
     mask = pd.Series(True, index=df.index)
-    palabras = limpiar(nombre).split()
-    if palabras:
-        norm = df["Participante"].map(limpiar)
-        for p in palabras:
-            mask &= norm.str.contains(p, regex=False)
+    texto_busqueda = (nombre_o_nro or "").strip()
+    digitos_busqueda = re.sub(r"\D", "", texto_busqueda)
+    palabras = limpiar(texto_busqueda).split()
+
+    if texto_busqueda:
+        cond_texto = pd.Series(False, index=df.index)
+        if palabras:
+            norm = df["Participante"].map(limpiar)
+            m_nom = pd.Series(True, index=df.index)
+            for p in palabras:
+                m_nom &= norm.str.contains(p, regex=False)
+            cond_texto |= m_nom
+        if digitos_busqueda and len(digitos_busqueda) >= 3:
+            cond_texto |= df["N° Depósito"].astype(str).str.contains(digitos_busqueda, regex=False)
+        mask &= cond_texto
+
     d = re.sub(r"\D", "", nro or "")
     if d:
         mask &= df["N° Depósito"].astype(str).str.contains(d, regex=False)
@@ -236,59 +255,79 @@ def verificar(motores, kardex, progreso=None, cpt=None):
 
 
 def _panel_filtros(df):
-    """Dibuja los filtros y devuelve la máscara de filas que se deben mostrar."""
+    """Dibuja los filtros en dos columnas compactas y devuelve la máscara de filas."""
     st.markdown("#### Filtros")
-    c1, c2, c3 = st.columns(3)
+    c1, c2 = st.columns(2)
     with c1:
-        nombre = st.text_input("Participante (nombre y apellidos, en cualquier orden)", key="kf_nombre")
-        nro = st.text_input("N° de depósito", key="kf_nro")
-    exacto = mn = mx = 0.0
+        nombre_o_nro = st.text_input(
+            "Participante o N° de depósito (nombre en cualquier orden)",
+            placeholder="Ej: TERESA o 95616461",
+            key="kf_nombre",
+        )
+        usar_fecha = st.checkbox("Filtrar por fechas", key="kf_usar_fecha")
     with c2:
         modo = st.selectbox("Filtrar por monto", ["Todos", "Monto exacto", "Rango (Mín - Máx)"], key="kf_modo")
+        exacto = mn = mx = 0.0
         if modo == "Monto exacto":
             exacto = st.number_input("Monto exacto en Bs:", value=0.0, step=10.0, key="kf_exacto")
         elif modo == "Rango (Mín - Máx)":
             a, b = st.columns(2)
             mn = a.number_input("Mínimo Bs:", value=0.0, step=50.0, key="kf_min")
             mx = b.number_input("Máximo Bs:", value=5000.0, step=50.0, key="kf_max")
+
     desde = hasta = None
-    with c3:
-        usar_fecha = st.checkbox("Filtrar por fechas", key="kf_usar_fecha")
-        if usar_fecha:
-            f = pd.to_datetime(df["Fecha"], dayfirst=True, errors="coerce").dropna()
-            lo = f.min().date() if len(f) else pd.Timestamp.today().date()
-            hi = f.max().date() if len(f) else lo
-            desde = st.date_input("Desde:", value=lo, min_value=lo, max_value=hi)
-            hasta = st.date_input("Hasta:", value=hi, min_value=lo, max_value=hi)
-    return aplicar_filtros(df, nombre, nro, modo, exacto, mn, mx, usar_fecha, desde, hasta)
+    if usar_fecha:
+        f = pd.to_datetime(df["Fecha"], dayfirst=True, errors="coerce").dropna()
+        lo = f.min().date() if len(f) else pd.Timestamp.today().date()
+        hi = f.max().date() if len(f) else lo
+        d1, d2 = st.columns(2)
+        desde = d1.date_input("Desde:", value=lo, min_value=lo, max_value=hi)
+        hasta = d2.date_input("Hasta:", value=hi, min_value=lo, max_value=hi)
+    return aplicar_filtros(df, nombre_o_nro, "", modo, exacto, mn, mx, usar_fecha, desde, hasta)
 
 
 def _mostrar_resultado(res):
+    montos = pd.to_numeric(res["Monto"], errors="coerce").fillna(0.0)
+    m_enc = montos[res["Estado"].str.startswith("✅")].sum()
+    m_rev = montos[res["Estado"].str.startswith("⚠️")].sum()
+    m_no = montos[res["Estado"].str.startswith("❌")].sum()
+    m_hr = montos[res["Control"] != ""].sum()
+
     c1, c2, c3, c4 = st.columns(4)
-    c1.metric("✅ Encontrados", int((res["Estado"].str.startswith("✅")).sum()))
-    c2.metric("⚠️ Revisar", int((res["Estado"].str.startswith("⚠️")).sum()))
-    c3.metric("❌ No encontrados", int((res["Estado"].str.startswith("❌")).sum()))
-    c4.metric("📄 Faltan hoja de ruta", int((res["Control"] != "").sum()))
+    c1.metric("✅ Encontrados", int((res["Estado"].str.startswith("✅")).sum()), _fmt_bs(m_enc))
+    c2.metric("⚠️ Revisar", int((res["Estado"].str.startswith("⚠️")).sum()), _fmt_bs(m_rev))
+    c3.metric("❌ No encontrados", int((res["Estado"].str.startswith("❌")).sum()), _fmt_bs(m_no))
+    c4.metric("📄 Faltan hoja de ruta", int((res["Control"] != "").sum()), _fmt_bs(m_hr))
+
     if res["Participante (kardex)"].nunique() > 1:
         st.markdown("#### Resumen por participante")
         resumen = res.groupby("Participante (kardex)", sort=False).agg(
-            Pagos=("Monto", "size"), Monto_total=("Monto", "sum"),
+            Pagos=("Monto", "size"),
+            Monto_total=("Monto", "sum"),
+            Monto_encontrado=("Monto", lambda s: s[res.loc[s.index, "Estado"].str.startswith("✅")].sum()),
             Encontrados=("Estado", lambda s: int(s.str.startswith("✅").sum())),
             Revisar=("Estado", lambda s: int(s.str.startswith("⚠️").sum())),
             No_encontrados=("Estado", lambda s: int(s.str.startswith("❌").sum())),
             Sin_hoja_de_ruta=("Control", lambda s: int((s != "").sum())),
         ).reset_index()
         st.dataframe(resumen, use_container_width=True)
+
     st.markdown("#### Detalle de pagos")
     st.dataframe(resaltar(res, res["Control"] != ""), use_container_width=True)
-    st.download_button("Descargar resultado (CSV)", res.to_csv(index=False).encode("utf-8-sig"),
-                       "verificacion_kardex.csv", "text/csv")
+    st.download_button(
+        "Descargar resultado (CSV)",
+        res.to_csv(index=False).encode("utf-8-sig"),
+        "verificacion_kardex.csv",
+        "text/csv",
+    )
 
 
 def pantalla_verificar(conectar_db):
     st.title("Verificar kardex de participantes")
-    st.markdown("Carga uno o varios kardex, **filtra** los pagos que quieres revisar, corrige lo que "
-                "haya leído mal y presiona *Verificar*. Se busca en las dos cuentas.")
+    st.markdown(
+        "Carga uno o varios kardex, **filtra** los pagos que quieres revisar, corrige lo que "
+        "haya leído mal y presiona *Verificar*. Se busca en las dos cuentas."
+    )
     fuente = st.radio("Fuente del kardex", ["PDF", "Captura o foto", "Pegar texto"], horizontal=True)
 
     texto = None
@@ -315,8 +354,10 @@ def pantalla_verificar(conectar_db):
         return
     kardex = parsear(texto)
     if kardex.empty:
-        st.warning("No encontré filas con depósito, fecha y monto. Si es un PDF escaneado o una foto "
-                   "borrosa, prueba con 'Pegar texto' o con una captura más nítida.")
+        st.warning(
+            "No encontré filas con depósito, fecha y monto. Si es un PDF escaneado o una foto "
+            "borrosa, prueba con 'Pegar texto' o con una captura más nítida."
+        )
         with st.expander("Texto leído"):
             st.text(texto)
         return
@@ -330,9 +371,14 @@ def pantalla_verificar(conectar_db):
 
     mask = _panel_filtros(kardex)
     vista = kardex[mask].reset_index(drop=True)
-    st.markdown(f"#### Pagos a verificar: {len(vista)} de {len(kardex)}")
-    vista = st.data_editor(vista, num_rows="dynamic", use_container_width=True,
-                           key=f"ed_{hash(texto)}_{hash(tuple(mask.tolist()))}")
+
+    with st.expander(f"Pagos a verificar: {len(vista)} de {len(kardex)}", expanded=False):
+        vista = st.data_editor(
+            vista,
+            num_rows="dynamic",
+            use_container_width=True,
+            key=f"ed_{hash(texto)}_{hash(tuple(mask.tolist()))}",
+        )
     vista = vista.dropna(subset=["N° Depósito", "Fecha", "Monto"]).fillna({"Participante": ""})
 
     cpt = conectar_db("db_cpt") if os.path.exists(RUTA_CPT) else None
@@ -341,8 +387,12 @@ def pantalla_verificar(conectar_db):
 
     if st.button(f"Verificar estos {len(vista)} pagos", type="primary", disabled=vista.empty):
         barra = st.progress(0.0, text="Verificando...")
-        res = verificar({n: conectar_db(db) for n, db in CUENTAS.items()}, vista,
-                        progreso=lambda p: barra.progress(p, text="Verificando..."), cpt=cpt)
+        res = verificar(
+            {n: conectar_db(db) for n, db in CUENTAS.items()},
+            vista,
+            progreso=lambda p: barra.progress(p, text="Verificando..."),
+            cpt=cpt,
+        )
         barra.empty()
         st.session_state["resultado_kardex"] = (hash(texto), res)
 
