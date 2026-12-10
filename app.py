@@ -64,7 +64,7 @@ st.sidebar.markdown("---")
 
 modo = st.sidebar.radio("Modo", ["Consulta de pagos", "Verificar kardex"])
 if modo == "Verificar kardex":
-    from kardex_2 import pantalla_verificar
+    from kardex import pantalla_verificar
     pantalla_verificar(conectar_db)
     st.stop()
 
