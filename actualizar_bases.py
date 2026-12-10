@@ -144,10 +144,12 @@ ALIAS_CUENTAS = {
     "FECHADEPAGO": "fecha",
     "FECHADEPOSITO": "fecha",
     "NDEDEPOSITO": "nro_deposito",
+    "NDEPOSITO": "nro_deposito",
+    "NODEPOSITO": "nro_deposito",
+    "NUMERODEPOSITO": "nro_deposito",
     "NRODEPOSITO": "nro_deposito",
     "NRODEDEPOSITO": "nro_deposito",
     "NUMERODEDEPOSITO": "nro_deposito",
-    "NUMERODEPOSITO": "nro_deposito",
     "DEPOSITO": "nro_deposito",
     "NOMBRE": "nombre",
     "NOMBREYAPELLIDO": "nombre",
@@ -244,23 +246,33 @@ def leer_excels_cuentas(archivos_excel, leer_todas_hojas=True):
         for h in hojas:
             df_raw = xls.parse(h, header=None, dtype=object)
             fila_enc = None
-            for i in range(min(15, len(df_raw))):
-                claves = {norm_encabezado(c) for c in df_raw.iloc[i] if txt_limpio(c)}
-                if ("FECHA" in claves or "FECHADEPAGO" in claves) and ("MONTO" in claves or "IMPORTE" in claves):
+            destino = {}
+            for i in range(min(25, len(df_raw))):
+                temp_dest = {}
+                for j, c in enumerate(df_raw.iloc[i]):
+                    if txt_limpio(c):
+                        campo = ALIAS_CUENTAS.get(norm_encabezado(c))
+                        if campo and campo not in temp_dest.values():
+                            temp_dest[j] = campo
+                campos_hallados = set(temp_dest.values())
+                if "monto" in campos_hallados and ("nro_deposito" in campos_hallados or "fecha" in campos_hallados):
                     fila_enc = i
+                    destino = temp_dest
                     break
             if fila_enc is None:
-                avisos.append(f"⚠️ {archivo.name} (hoja '{h}'): no se encontraron encabezados válidos (FECHA / MONTO).")
+                muestra_enc = []
+                for i in range(min(5, len(df_raw))):
+                    vals = [str(x).strip() for x in df_raw.iloc[i] if txt_limpio(x)]
+                    if vals:
+                        muestra_enc.append(f"fila {i+1}: {vals[:8]}")
+                avisos.append(
+                    f"⚠️ {archivo.name} (hoja '{h}'): no se reconocieron encabezados de Cuenta. "
+                    f"Visto -> {' | '.join(muestra_enc) if muestra_enc else 'hoja vacía'}"
+                )
                 continue
 
-            destino = {}
-            for j, c in enumerate(df_raw.iloc[fila_enc]):
-                campo = ALIAS_CUENTAS.get(norm_encabezado(c)) if txt_limpio(c) else None
-                if campo and campo not in destino.values():
-                    destino[j] = campo
-
-            if "nro_deposito" not in destino.values() or "monto" not in destino.values():
-                avisos.append(f"⚠️ {archivo.name} (hoja '{h}'): faltan columnas obligatorias (N° Depósito o Monto).")
+            if "monto" not in destino.values():
+                avisos.append(f"⚠️ {archivo.name} (hoja '{h}'): falta columna de Monto.")
                 continue
 
             datos = df_raw.iloc[fila_enc + 1:]
@@ -719,6 +731,9 @@ if st.button("🔍 Analizar y comparar datos", type="primary", disabled=not exce
                 df_excel, avisos = leer_excels_cpt(excels_subidos, leer_todas_hojas)
                 if df_excel.empty:
                     st.error("No se encontraron registros válidos en los archivos Excel subidos.")
+                    with st.expander("📋 Diagnóstico de archivos Excel", expanded=True):
+                        for av in avisos:
+                            st.write(av)
                     st.stop()
                 df_final, df_novedades, stats = comparar_y_fusionar_cpt(df_base, df_excel)
             else:
@@ -857,4 +872,3 @@ if analisis:
             mime="application/octet-stream",
             type="primary",
         )
-    
