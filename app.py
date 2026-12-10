@@ -17,6 +17,13 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 ESTILO_PENDIENTE_HOJA = "background-color: rgba(255, 193, 7, 0.30)"
 ESTILO_MARCADO_USUARIO = "background-color: rgba(56, 189, 248, 0.32)"
 
+st.markdown("""
+    <style>
+    html, body, [class*="css"] {
+        font-family: "Source Sans Pro", "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif !important;
+    }
+    </style>
+""", unsafe_allow_html=True)
 
 @st.cache_resource
 def conectar_db(db_name):
