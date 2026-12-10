@@ -4,7 +4,6 @@ App de Actualización y Generación de Bases SQLite (Cuenta 33, Cuenta 14 y Pago
 Ejecutar desde la carpeta del proyecto:
     streamlit run actualizar_bases.py
 """
-import io
 import os
 import re
 import sqlite3
@@ -71,16 +70,35 @@ def fecha_iso(v):
             return None
     except (TypeError, ValueError):
         pass
-    if isinstance(v, datetime):
+    if isinstance(v, (datetime, pd.Timestamp)):
         return v.strftime("%Y-%m-%d")
+    if isinstance(v, (int, float)):
+        try:
+            if 1 <= float(v) <= 200000:
+                base = pd.Timestamp("1899-12-30")
+                return (base + pd.to_timedelta(float(v), unit="D")).strftime("%Y-%m-%d")
+        except Exception:
+            pass
     s = str(v).strip()
     if not s or s.lower() in ("none", "nan", "nat", "null"):
         return None
-    # Si viene en formato ISO YYYY-MM-DD
-    if re.match(r"^\d{4}-\d{2}-\d{2}", s):
-        d = pd.to_datetime(s[:10], format="%Y-%m-%d", errors="coerce")
-    else:
-        d = pd.to_datetime(s, dayfirst=True, errors="coerce")
+    s_clean = re.sub(r"\.0$", "", s)
+    if re.fullmatch(r"\d{4,6}", s_clean):
+        try:
+            val_num = float(s_clean)
+            if 1 <= val_num <= 200000:
+                base = pd.Timestamp("1899-12-30")
+                return (base + pd.to_timedelta(val_num, unit="D")).strftime("%Y-%m-%d")
+        except Exception:
+            pass
+    s_norm = re.sub(r"[.-]", "/", s_clean)
+    if re.match(r"^\d{4}/\d{1,2}/\d{1,2}", s_norm):
+        d = pd.to_datetime(s_norm[:10], format="%Y/%m/%d", errors="coerce")
+        if not pd.isna(d):
+            return d.strftime("%Y-%m-%d")
+    d = pd.to_datetime(s_norm, dayfirst=True, errors="coerce")
+    if pd.isna(d):
+        d = pd.to_datetime(s_norm, errors="coerce")
     return None if pd.isna(d) else d.strftime("%Y-%m-%d")
 
 
@@ -97,7 +115,6 @@ def monto_num(v):
     s = str(v).strip().replace("Bs", "").replace("bs", "").strip()
     if not s or s.lower() in ("none", "nan", "null"):
         return None
-    # Manejo de separadores de miles/decimales
     if re.fullmatch(r"-?\d{1,3}(\.\d{3})+(,\d+)?", s):
         s = s.replace(".", "").replace(",", ".")
     elif re.fullmatch(r"-?\d{1,3}(,\d{3})+(\.\d+)?", s):
@@ -111,7 +128,6 @@ def monto_num(v):
 
 
 def fmt_monto(val):
-    """Formatea montos evitando ceros decimales innecesarios (700.00 -> 700, 150.50 -> 150.5)."""
     if val is None or pd.isna(val):
         return ""
     num = round(float(val), 2)
@@ -143,6 +159,8 @@ ALIAS_CUENTAS = {
     "FECHA": "fecha",
     "FECHADEPAGO": "fecha",
     "FECHADEPOSITO": "fecha",
+    "N": "fecha",
+    "NO": "fecha",
     "NDEDEPOSITO": "nro_deposito",
     "NDEPOSITO": "nro_deposito",
     "NODEPOSITO": "nro_deposito",
@@ -275,17 +293,47 @@ def leer_excels_cuentas(archivos_excel, leer_todas_hojas=True):
                 avisos.append(f"⚠️ {archivo.name} (hoja '{h}'): falta columna de Monto.")
                 continue
 
+            # Respaldo: si no se detectó columna de fecha, probar la primera columna con fechas válidas
+            if "fecha" not in destino.values() and len(df_raw.columns) > 0:
+                muestra_col0 = df_raw.iloc[fila_enc + 1 : fila_enc + 30, 0]
+                validas_col0 = sum(1 for v in muestra_col0 if fecha_iso(v) is not None)
+                if validas_col0 >= 2:
+                    destino[0] = "fecha"
+
+            mapeo_legible = {
+                campo: str(df_raw.iloc[fila_enc, col_idx]).strip()
+                for col_idx, campo in destino.items()
+            }
+            col_fecha_idx = next((j for j, c in destino.items() if c == "fecha"), None)
+            muestra_col_fecha = []
+            if col_fecha_idx is not None:
+                for val_c in df_raw.iloc[fila_enc + 1 : fila_enc + 8, col_fecha_idx]:
+                    muestra_col_fecha.append(repr(val_c))
+
             datos = df_raw.iloc[fila_enc + 1:]
             cont_hoja = 0
+            vacios_fecha = 0
+            no_parseados_fecha = []
             for idx, row in datos.iterrows():
                 r = {campo: row[j] for j, campo in destino.items()}
                 if all(txt_limpio(v) is None for v in r.values()):
                     continue
-                f = fecha_iso(r.get("fecha"))
+                val_fecha_orig = r.get("fecha")
+                f = fecha_iso(val_fecha_orig)
                 nro = norm_nro(r.get("nro_deposito"))
                 mo = monto_num(r.get("monto"))
                 if not f and not nro and mo is None:
                     continue
+                f_raw_str = (
+                    str(val_fecha_orig).strip()
+                    if val_fecha_orig is not None and not pd.isna(val_fecha_orig)
+                    else ""
+                )
+                if f is None:
+                    if f_raw_str and f_raw_str.lower() not in ("none", "nan", "nat", "null"):
+                        no_parseados_fecha.append(f_raw_str)
+                    else:
+                        vacios_fecha += 1
                 reg = {
                     "fecha": f,
                     "nro_deposito": nro,
@@ -298,10 +346,21 @@ def leer_excels_cuentas(archivos_excel, leer_todas_hojas=True):
                     "fecha_canje": txt_limpio(r.get("fecha_canje")),
                     "obs": txt_limpio(r.get("obs")),
                     "_origen": f"{archivo.name} [{h}] fila {idx + 1}",
+                    "_fecha_cruda": f_raw_str if f is None else "",
                 }
                 filas.append(reg)
                 cont_hoja += 1
-            avisos.append(f"✅ {archivo.name} (hoja '{h}'): {cont_hoja:,} filas leídas.")
+
+            info_mapeo = f"Mapeo: {mapeo_legible} | Primeros valores en col fecha: {muestra_col_fecha}"
+            if no_parseados_fecha or vacios_fecha:
+                ejemplos_np = sorted(set(no_parseados_fecha))[:8]
+                avisos.append(
+                    f"✅ {archivo.name} (hoja '{h}'): {cont_hoja:,} filas leídas — "
+                    f"vacías en Excel: {vacios_fecha:,}, texto/valor no reconocido: {len(no_parseados_fecha):,} "
+                    f"(ejemplos no reconocidos: {ejemplos_np}) || {info_mapeo}"
+                )
+            else:
+                avisos.append(f"✅ {archivo.name} (hoja '{h}'): {cont_hoja:,} filas leídas || {info_mapeo}")
     return pd.DataFrame(filas), avisos
 
 
@@ -414,7 +473,6 @@ def comparar_y_fusionar_cuentas(df_base, df_excel):
             k = clave_registro_cuenta(r.get("fecha"), r.get("nro_deposito"), r.get("monto"))
             indice_base.setdefault(k, []).append(idx)
 
-    # Control de ocurrrencias en el Excel actual para respetar depósitos duplicados legítimos el mismo día
     ocurrencias_excel = {}
     novedades = []
     nuevos_cnt = 0
@@ -433,14 +491,12 @@ def comparar_y_fusionar_cuentas(df_base, df_excel):
 
         lista_indices = indice_base.get(k, [])
         if pos < len(lista_indices):
-            # El registro YA EXISTE en la base -> revisar si se agrega o actualiza información
             idx_destino = lista_indices[pos]
             r_act = registros_finales[idx_destino]
             cambios = []
             for campo in campos_comparables:
                 val_nuevo = txt_limpio(r_xl.get(campo))
                 val_viejo = txt_limpio(r_act.get(campo))
-                # Si el Excel trae un dato y es distinto al que había (o antes estaba vacío)
                 if val_nuevo and val_nuevo != val_viejo:
                     etiqueta = ETIQUETAS_CUENTAS[campo]
                     cambios.append(f"{etiqueta}: '{val_viejo or 'vacío'}' → '{val_nuevo}'")
@@ -462,7 +518,6 @@ def comparar_y_fusionar_cuentas(df_base, df_excel):
             else:
                 sin_cambios_cnt += 1
         else:
-            # Registro NUEVO
             nuevo_reg = {c: r_xl.get(c) for c in COLS_CUENTAS}
             registros_finales.append(nuevo_reg)
             nuevos_cnt += 1
@@ -473,6 +528,10 @@ def comparar_y_fusionar_cuentas(df_base, df_excel):
                 if val:
                     extras.append(f"{ETIQUETAS_CUENTAS[campo]}: {val}")
 
+            f_cruda = r_xl.get("_fecha_cruda", "")
+            detalle_base = "Registro nuevo" + (f" ({' | '.join(extras)})" if extras else "")
+            if not nuevo_reg.get("fecha") and f_cruda:
+                detalle_base += f" [⚠️ Fecha no parseada en Excel: '{f_cruda}']"
             novedades.append({
                 "Tipo": "🆕 Nuevo depósito",
                 "Fecha": nuevo_reg.get("fecha") or "",
@@ -481,7 +540,7 @@ def comparar_y_fusionar_cuentas(df_base, df_excel):
                 "Nombre": nuevo_reg.get("nombre") or "",
                 "Participante": nuevo_reg.get("participante") or "",
                 "Hoja de Ruta": nuevo_reg.get("hoja_de_ruta") or "",
-                "Detalle de lo agregado / modificado": "Registro nuevo" + (f" ({' | '.join(extras)})" if extras else ""),
+                "Detalle de lo agregado / modificado": detalle_base,
                 "Origen Excel": r_xl.get("_origen", ""),
             })
 
