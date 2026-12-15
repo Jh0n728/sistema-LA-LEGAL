@@ -25,6 +25,7 @@ st.markdown("""
     </style>
 """, unsafe_allow_html=True)
 
+
 @st.cache_resource
 def conectar_db(db_name):
     db_path = os.path.join(BASE_DIR, f"{db_name}.db")
@@ -101,7 +102,14 @@ with col_busq:
         "Nombre, apellido o N° de depósito (Presione Enter):",
         placeholder="Ej: Juan Pérez o 15271987"
     )
-    solo_sin_hoja = st.checkbox("Solo depósitos que necesitan Hoja de Ruta y no la tienen")
+    c_opt1, c_opt2 = st.columns(2)
+    with c_opt1:
+        busqueda_exacta = st.checkbox(
+            "Búsqueda exacta",
+            help="Filtra por el nombre/frase exacta o N° de depósito exacto, evitando coincidencias parciales o nombres comunes mezclados."
+        )
+    with c_opt2:
+        solo_sin_hoja = st.checkbox("Solo sin Hoja de Ruta")
 
 with col_monto:
     tipo_filtro_monto = st.selectbox(
@@ -147,13 +155,22 @@ st.markdown("---")
 where_clauses = []
 params = []
 
-palabras = limpiar(busqueda).split()  # sin tildes ni mayúsculas
+frase_limpia = " ".join(limpiar(busqueda).split())
+palabras = frase_limpia.split()  # sin tildes ni mayúsculas
 if palabras:
-    condiciones_palabras = []
-    for p in palabras:
-        condiciones_palabras.append("(busqueda LIKE ? OR nro_deposito LIKE ?)")
-        params.extend([f"%{p}%", f"%{p}%"])
-    where_clauses.append("(" + " AND ".join(condiciones_palabras) + ")")
+    if busqueda_exacta:
+        cond_exacta = ["(' ' || TRIM(COALESCE(busqueda, '')) || ' ') LIKE ?"]
+        params.append(f"% {frase_limpia} %")
+        if frase_limpia.isdigit():
+            cond_exacta.append("(nro_deposito = ? OR nro_deposito = ?)")
+            params.extend([frase_limpia, f"{frase_limpia}.0"])
+        where_clauses.append("(" + " OR ".join(cond_exacta) + ")")
+    else:
+        condiciones_palabras = []
+        for p in palabras:
+            condiciones_palabras.append("(busqueda LIKE ? OR nro_deposito LIKE ?)")
+            params.extend([f"%{p}%", f"%{p}%"])
+        where_clauses.append("(" + " AND ".join(condiciones_palabras) + ")")
 
 if solo_sin_hoja:
     where_clauses.append(SQL_REQUIERE_HOJA)  # no cuenta pagos CPT ni con nombre en Participante
