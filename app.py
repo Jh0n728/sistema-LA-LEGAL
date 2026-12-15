@@ -1,4 +1,5 @@
 import os
+from collections import Counter
 
 import pandas as pd
 import streamlit as st
@@ -66,6 +67,49 @@ def _estilo_tabla(df, mask_pend, claves_marcadas):
     return df.style.apply(_aplicar_fila, axis=1)
 
 
+def _variantes_orden_nombre(palabras):
+    """Genera las variantes de orden normal e invertido (Nombre(s) <-> Apellidos)."""
+    if not palabras:
+        return []
+    if len(palabras) == 1:
+        return [palabras[0]]
+    variantes = [" ".join(palabras)]
+    # Rotaciones de bloque (ej. [JUAN, QUISPE, QUISPE] -> [QUISPE, QUISPE, JUAN] y [QUISPE, JUAN, QUISPE])
+    for corte in range(1, len(palabras)):
+        invertida = " ".join(palabras[corte:] + palabras[:corte])
+        if invertida not in variantes:
+            variantes.append(invertida)
+    return variantes
+
+
+def _coincide_exacto_fila(row, frase_limpia, palabras_objetivo):
+    """Verifica que el N° de depósito sea exacto o que el nombre completo coincida
+    exactamente en palabras (en orden normal o invertido, sin nombres extra)."""
+    if frase_limpia.isdigit():
+        nro = str(row.get("nro_deposito") or "").strip()
+        if nro.endswith(".0"):
+            nro = nro[:-2]
+        if nro == frase_limpia:
+            return True
+
+    objetivo_counter = Counter(palabras_objetivo)
+    for campo in ("nombre", "participante"):
+        val = limpiar(row.get(campo) or "")
+        if not val:
+            continue
+        tokens = val.split()
+        # Quitamos posibles terminaciones de CI al final si el texto tiene formato "NOMBRE CI 1234567 LP"
+        if "CI" in tokens:
+            idx_ci = tokens.index("CI")
+            tokens_nombre = tokens[:idx_ci]
+        else:
+            tokens_nombre = tokens
+
+        if Counter(tokens_nombre) == objetivo_counter or Counter(tokens) == objetivo_counter:
+            return True
+    return False
+
+
 # --- BARRA LATERAL ---
 st.sidebar.title("Revisión de Pagos")
 st.sidebar.markdown("---")
@@ -106,7 +150,7 @@ with col_busq:
     with c_opt1:
         busqueda_exacta = st.checkbox(
             "Búsqueda exacta",
-            help="Filtra por el nombre/frase exacta o N° de depósito exacto, evitando coincidencias parciales o nombres comunes mezclados."
+            help="Encuentra el nombre exacto (en orden normal o apellidos primero, ej. JUAN QUISPE QUISPE o QUISPE QUISPE JUAN) o el N° de depósito exacto."
         )
     with c_opt2:
         solo_sin_hoja = st.checkbox("Solo sin Hoja de Ruta")
@@ -157,10 +201,16 @@ params = []
 
 frase_limpia = " ".join(limpiar(busqueda).split())
 palabras = frase_limpia.split()  # sin tildes ni mayúsculas
+usar_filtro_exacto_memoria = False
+
 if palabras:
     if busqueda_exacta:
-        cond_exacta = ["(' ' || TRIM(COALESCE(busqueda, '')) || ' ') LIKE ?"]
-        params.append(f"% {frase_limpia} %")
+        usar_filtro_exacto_memoria = True
+        variantes = _variantes_orden_nombre(palabras)
+        cond_exacta = []
+        for var in variantes:
+            cond_exacta.append("(' ' || TRIM(COALESCE(busqueda, '')) || ' ') LIKE ?")
+            params.append(f"% {var} %")
         if frase_limpia.isdigit():
             cond_exacta.append("(nro_deposito = ? OR nro_deposito = ?)")
             params.extend([frase_limpia, f"{frase_limpia}.0"])
@@ -190,11 +240,6 @@ where_sql = ""
 if where_clauses:
     where_sql = "WHERE " + " AND ".join(where_clauses)
 
-query_total = f"SELECT COUNT(*) AS total_registros, SUM(monto) AS total_monto FROM pagos {where_sql}"
-query_tabla = f"SELECT * FROM pagos {where_sql} LIMIT 500"
-where_pend = (where_sql + " AND " if where_sql else "WHERE ") + SQL_REQUIERE_HOJA
-query_pend = f"SELECT COUNT(*) FROM pagos {where_pend}"
-
 if "depositos_marcados" not in st.session_state:
     st.session_state["depositos_marcados"] = set()
 
@@ -202,12 +247,35 @@ if "depositos_marcados" not in st.session_state:
 with st.container():
     try:
         with engine.connect() as conn:
-            df_totales = pd.read_sql(query_total, con=conn, params=tuple(params) if params else None)
-            total_registros = int(df_totales["total_registros"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_registros"].iloc[0]) else 0
-            monto_global = float(df_totales["total_monto"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_monto"].iloc[0]) else 0.0
+            if usar_filtro_exacto_memoria:
+                query_candidatos = f"SELECT * FROM pagos {where_sql}"
+                df_cand = pd.read_sql(query_candidatos, con=conn, params=tuple(params) if params else None)
+                if not df_cand.empty:
+                    mask_exacto = df_cand.apply(
+                        lambda r: _coincide_exacto_fila(r, frase_limpia, palabras), axis=1
+                    )
+                    df_filtrado = df_cand[mask_exacto].copy()
+                else:
+                    df_filtrado = df_cand
 
-            df_pend = pd.read_sql(query_pend, con=conn, params=tuple(params) if params else None)
-            total_pend = int(df_pend.iloc[0, 0])
+                total_registros = len(df_filtrado)
+                monto_global = float(pd.to_numeric(df_filtrado["monto"], errors="coerce").fillna(0.0).sum()) if total_registros > 0 else 0.0
+                total_pend = int(marcar_pendientes(df_filtrado).sum()) if total_registros > 0 else 0
+                df = df_filtrado.head(500).copy()
+            else:
+                query_total = f"SELECT COUNT(*) AS total_registros, SUM(monto) AS total_monto FROM pagos {where_sql}"
+                query_tabla = f"SELECT * FROM pagos {where_sql} LIMIT 500"
+                where_pend = (where_sql + " AND " if where_sql else "WHERE ") + SQL_REQUIERE_HOJA
+                query_pend = f"SELECT COUNT(*) FROM pagos {where_pend}"
+
+                df_totales = pd.read_sql(query_total, con=conn, params=tuple(params) if params else None)
+                total_registros = int(df_totales["total_registros"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_registros"].iloc[0]) else 0
+                monto_global = float(df_totales["total_monto"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_monto"].iloc[0]) else 0.0
+
+                df_pend = pd.read_sql(query_pend, con=conn, params=tuple(params) if params else None)
+                total_pend = int(df_pend.iloc[0, 0])
+
+                df = pd.read_sql(query_tabla, con=conn, params=tuple(params) if params else None) if total_registros > 0 else pd.DataFrame()
 
             c1, c2, c3 = st.columns(3)
             with c1:
@@ -221,7 +289,6 @@ with st.container():
             st.markdown("#### Detalle de Transacciones")
 
             if total_registros > 0:
-                df = pd.read_sql(query_tabla, con=conn, params=tuple(params) if params else None)
                 df = df.drop(columns=["busqueda"], errors="ignore")
                 mask_pend = marcar_pendientes(df)
                 df.insert(0, "Control", mask_pend.map({True: TEXTO_CONTROL, False: ""}))
