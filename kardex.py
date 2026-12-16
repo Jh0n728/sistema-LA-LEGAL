@@ -9,12 +9,11 @@ import streamlit as st
 
 from busqueda import limpiar
 from resaltar import TEXTO_CONTROL, requiere_hoja, resaltar
-from turso_db import existe_base_turso, leer_sql_df
+from supabase_db import existe_base_supabase, leer_sql_df
 
 CUENTAS = {"Cuenta 33 (cuotas)": "db_cuenta_33", "Cuenta 14 (valores)": "db_cuenta_14"}
 COLS = ["Participante", "Cédula", "Programa", "N° Depósito", "Fecha", "Monto"]
 
-# "93126452 18/06/2024 150"  (el N° de fila del kardex se ignora solo)
 RE_FILA = re.compile(r"(\d{4,12})\s+(\d{1,2})/(\d{1,2})/(\d{4})\s+(\d[\d.,]*)")
 RE_TITULO = re.compile(r"^\s*DEP[ÓO]SITOS\s*$", re.I)
 RE_CEDULA = re.compile(r"C[ée]dula\s+de\s+Identidad\s*:?\s*([0-9A-Za-z-]+)", re.I)
@@ -22,7 +21,7 @@ RE_CEDULA = re.compile(r"C[ée]dula\s+de\s+Identidad\s*:?\s*([0-9A-Za-z-]+)", re
 
 def _monto(s):
     s = s.strip().rstrip(".,")
-    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):  # 1.500 o 1,500 -> miles
+    if re.fullmatch(r"\d{1,3}([.,]\d{3})+", s):
         s = re.sub(r"[.,]", "", s)
     return float(s.replace(",", "."))
 
@@ -35,8 +34,6 @@ def _fmt_bs(val):
 
 
 def parsear(texto):
-    """Lee uno o varios kardex. Cada kardex empieza en el título DEPÓSITOS; el nombre es la línea
-    que está justo encima de 'Paterno Materno Nombre(s)'."""
     lineas = [l.strip() for l in texto.replace("|", " ").splitlines()]
     nombre = cedula = programa = ""
     filas = []
@@ -77,8 +74,6 @@ def parsear(texto):
 
 def aplicar_filtros(df, nombre_o_nro="", nro="", modo="Todos", exacto=0.0, mn=0.0, mx=0.0,
                     usar_fecha=False, desde=None, hasta=None):
-    """Máscara de filas que cumplen todos los filtros. En el campo de nombre/depósito permite buscar
-    por palabras del nombre (en cualquier orden) o por número de depósito."""
     mask = pd.Series(True, index=df.index)
     texto_busqueda = (nombre_o_nro or "").strip()
     digitos_busqueda = re.sub(r"\D", "", texto_busqueda)
@@ -123,7 +118,7 @@ def leer_imagen(archivo):
     if os.path.exists(ruta):
         pytesseract.pytesseract.tesseract_cmd = ruta
     img = Image.open(archivo).convert("L")
-    img = img.resize((img.width * 2, img.height * 2))  # ayuda con letra pequeña
+    img = img.resize((img.width * 2, img.height * 2))
     return pytesseract.image_to_string(img, config="--psm 6")
 
 
@@ -160,7 +155,6 @@ def _buscar_nro(motores, nro):
 
 
 def _buscar_cpt(eng, nro):
-    """Filas de la base de pagos en línea donde el N° es código de seguimiento o de transacción."""
     try:
         with eng.connect() as con:
             df = leer_sql_df(
@@ -190,8 +184,6 @@ def _parecidos(motores, nro, fecha_iso, dia_sig, monto):
 
 
 def verificar(motores, kardex, progreso=None, cpt=None):
-    """motores: {nombre de cuenta: engine}. cpt: engine de la base de pagos en línea (opcional), que
-    permite traducir códigos de seguimiento (kardex antiguos) a códigos de transacción (los de las bases)."""
     for eng in motores.values():
         _indices(eng)
     out, total = [], max(len(kardex), 1)
@@ -264,7 +256,6 @@ def verificar(motores, kardex, progreso=None, cpt=None):
 
 
 def _panel_filtros(df):
-    """Dibuja los filtros en dos columnas compactas y devuelve la máscara de filas."""
     st.markdown("#### Filtros")
     c1, c2 = st.columns(2)
     with c1:
@@ -390,9 +381,9 @@ def pantalla_verificar(conectar_db):
         )
     vista = vista.dropna(subset=["N° Depósito", "Fecha", "Monto"]).fillna({"Participante": ""})
 
-    cpt = conectar_db("db_cpt") if existe_base_turso("db_cpt") else None
+    cpt = conectar_db("db_cpt") if existe_base_supabase("db_cpt") else None
     if cpt is None:
-        st.caption("ℹ️ No hay base de pagos en línea (db_cpt): los códigos de seguimiento antiguos no se traducirán.")
+        st.caption("ℹ️ No hay tabla de pagos en línea (db_cpt / pagos_cpt): los códigos de seguimiento antiguos no se traducirán.")
 
     if st.button(f"Verificar estos {len(vista)} pagos", type="primary", disabled=vista.empty):
         barra = st.progress(0.0, text="Verificando...")

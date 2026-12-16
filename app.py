@@ -5,9 +5,8 @@ import streamlit as st
 
 from busqueda import asegurar_busqueda, limpiar
 from resaltar import SQL_REQUIERE_HOJA, TEXTO_CONTROL, marcar_pendientes
-from turso_db import MotorTurso, leer_sql_df
+from supabase_db import MotorSupabase, leer_sql_df
 
-# Configuración de la página (DEBE SER LO PRIMERO)
 st.set_page_config(page_title="Sistema de Revisión de Pagos", layout="wide")
 
 ESTILO_PENDIENTE_HOJA = "background-color: rgba(255, 193, 7, 0.30)"
@@ -24,8 +23,8 @@ st.markdown("""
 
 @st.cache_resource
 def conectar_db(db_name):
-    engine = MotorTurso(db_name)
-    asegurar_busqueda(engine)  # prepara la búsqueda sin tildes (la primera vez tarda unos segundos)
+    engine = MotorSupabase(db_name)
+    asegurar_busqueda(engine)
     return engine
 
 
@@ -58,7 +57,6 @@ def _estilo_tabla(df, mask_pend, claves_marcadas):
 
 
 def _variantes_orden_nombre(palabras):
-    """Genera las variantes de orden normal e invertido (Nombre(s) <-> Apellidos)."""
     if not palabras:
         return []
     if len(palabras) == 1:
@@ -72,8 +70,6 @@ def _variantes_orden_nombre(palabras):
 
 
 def _coincide_exacto_fila(row, frase_limpia, palabras_objetivo):
-    """Verifica que el N° de depósito sea exacto o que el nombre completo coincida
-    exactamente en palabras (en orden normal o invertido, sin nombres extra)."""
     if frase_limpia.isdigit():
         nro = str(row.get("nro_deposito") or "").strip()
         if nro.endswith(".0"):
@@ -98,7 +94,6 @@ def _coincide_exacto_fila(row, frase_limpia, palabras_objetivo):
     return False
 
 
-# --- BARRA LATERAL ---
 st.sidebar.title("Revisión de Pagos")
 st.sidebar.markdown("---")
 
@@ -116,15 +111,13 @@ cuenta_seleccionada = st.sidebar.selectbox(
 try:
     engine = conectar_db(cuenta_seleccionada)
 except Exception as e:
-    st.error(f"Error al conectar con Turso ({cuenta_seleccionada}): {e}")
+    st.error(f"Error al conectar con Supabase ({cuenta_seleccionada}): {e}")
     st.stop()
 
-# Encabezado principal
 nombre_cuenta_visible = "Cuenta 33" if "33" in cuenta_seleccionada else "Cuenta 14"
 st.title(f"Consulta de Pagos - {nombre_cuenta_visible}")
 st.markdown("Escriba los criterios de búsqueda y presione **Enter** para filtrar los datos.")
 
-# --- SECCIÓN DE FILTROS COMPACTA ---
 st.markdown("### Búsqueda y Filtros")
 
 col_busq, col_monto, col_fecha = st.columns([2, 1.3, 1.3])
@@ -183,12 +176,11 @@ with col_fecha:
 
 st.markdown("---")
 
-# --- CONSTRUCCIÓN DINÁMICA DE LA CONSULTA SQL ---
 where_clauses = []
 params = []
 
 frase_limpia = " ".join(limpiar(busqueda).split())
-palabras = frase_limpia.split()  # sin tildes ni mayúsculas
+palabras = frase_limpia.split()
 usar_filtro_exacto_memoria = False
 
 if palabras:
@@ -231,7 +223,6 @@ if where_clauses:
 if "depositos_marcados" not in st.session_state:
     st.session_state["depositos_marcados"] = set()
 
-# --- RESULTADOS ---
 with st.container():
     try:
         with engine.connect() as conn:
