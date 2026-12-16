@@ -1,4 +1,4 @@
-"""Búsqueda sin tildes ni mayúsculas: 'munoz' encuentra 'MUÑOZ'."""
+"""Búsqueda sin tildes ni mayúsculas: 'munoz' encuentra 'MUÑOZ'"""
 import re
 import unicodedata
 
