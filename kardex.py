@@ -9,7 +9,7 @@ import streamlit as st
 
 from busqueda import limpiar
 from resaltar import TEXTO_CONTROL, requiere_hoja, resaltar
-from supabase_db import existe_base_supabase, leer_sql_df
+from sqlite_db import existe_base, leer_sql_df
 
 CUENTAS = {"Cuenta 33 (cuotas)": "db_cuenta_33", "Cuenta 14 (valores)": "db_cuenta_14"}
 COLS = ["Participante", "Cédula", "Programa", "N° Depósito", "Fecha", "Monto"]
@@ -381,7 +381,7 @@ def pantalla_verificar(conectar_db):
         )
     vista = vista.dropna(subset=["N° Depósito", "Fecha", "Monto"]).fillna({"Participante": ""})
 
-    cpt = conectar_db("db_cpt") if existe_base_supabase("db_cpt") else None
+    cpt = conectar_db("db_cpt") if existe_base("db_cpt") else None
     if cpt is None:
         st.caption("ℹ️ No hay tabla de pagos en línea (db_cpt / pagos_cpt): los códigos de seguimiento antiguos no se traducirán.")
 
