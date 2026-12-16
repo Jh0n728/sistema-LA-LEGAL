@@ -9,9 +9,9 @@ import streamlit as st
 
 from busqueda import limpiar
 from resaltar import TEXTO_CONTROL, requiere_hoja, resaltar
+from turso_db import existe_base_turso, leer_sql_df
 
 CUENTAS = {"Cuenta 33 (cuotas)": "db_cuenta_33", "Cuenta 14 (valores)": "db_cuenta_14"}
-RUTA_CPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "db_cpt.db")
 COLS = ["Participante", "Cédula", "Programa", "N° Depósito", "Fecha", "Monto"]
 
 # "93126452 18/06/2024 150"  (el N° de fila del kardex se ignora solo)
@@ -150,8 +150,11 @@ def _buscar_nro(motores, nro):
     out = []
     for cuenta, eng in motores.items():
         with eng.connect() as con:
-            df = pd.read_sql("SELECT * FROM pagos WHERE nro_deposito = ? OR nro_deposito = ?",
-                             con=con, params=(nro, nro + ".0"))
+            df = leer_sql_df(
+                "SELECT * FROM pagos WHERE nro_deposito = ? OR nro_deposito = ?",
+                con,
+                params=(nro, nro + ".0"),
+            )
         out += [(cuenta, f) for _, f in df.iterrows()]
     return out
 
@@ -160,8 +163,11 @@ def _buscar_cpt(eng, nro):
     """Filas de la base de pagos en línea donde el N° es código de seguimiento o de transacción."""
     try:
         with eng.connect() as con:
-            df = pd.read_sql("SELECT * FROM cpt WHERE codigo_seguimiento = ? OR codigo_transaccion = ?",
-                             con=con, params=(nro, nro))
+            df = leer_sql_df(
+                "SELECT * FROM cpt WHERE codigo_seguimiento = ? OR codigo_transaccion = ?",
+                con,
+                params=(nro, nro),
+            )
         return [f for _, f in df.iterrows()]
     except Exception:
         return []
@@ -171,8 +177,11 @@ def _parecidos(motores, nro, fecha_iso, dia_sig, monto):
     out = []
     for cuenta, eng in motores.items():
         with eng.connect() as con:
-            cand = pd.read_sql("SELECT * FROM pagos WHERE fecha >= ? AND fecha < ? AND monto = ?",
-                               con=con, params=(fecha_iso, dia_sig, monto))
+            cand = leer_sql_df(
+                "SELECT * FROM pagos WHERE fecha >= ? AND fecha < ? AND monto = ?",
+                con,
+                params=(fecha_iso, dia_sig, monto),
+            )
         for _, f in cand.iterrows():
             otro = re.sub(r"\.0$", "", str(f["nro_deposito"]).strip())
             if SequenceMatcher(None, otro, nro).ratio() >= 0.8:
@@ -381,9 +390,9 @@ def pantalla_verificar(conectar_db):
         )
     vista = vista.dropna(subset=["N° Depósito", "Fecha", "Monto"]).fillna({"Participante": ""})
 
-    cpt = conectar_db("db_cpt") if os.path.exists(RUTA_CPT) else None
+    cpt = conectar_db("db_cpt") if existe_base_turso("db_cpt") else None
     if cpt is None:
-        st.caption("ℹ️ No hay base de pagos en línea (db_cpt.db): los códigos de seguimiento antiguos no se traducirán.")
+        st.caption("ℹ️ No hay base de pagos en línea (db_cpt): los códigos de seguimiento antiguos no se traducirán.")
 
     if st.button(f"Verificar estos {len(vista)} pagos", type="primary", disabled=vista.empty):
         barra = st.progress(0.0, text="Verificando...")

@@ -1,7 +1,8 @@
-   streamlit
-   pandas
-   sqlalchemy
-   openpyxl
-   pdfplumber
-   pytesseract
-   pillow
+streamlit
+pandas
+sqlalchemy
+openpyxl
+pdfplumber
+pytesseract
+pillow
+libsql-client

@@ -1,19 +1,14 @@
-import os
 from collections import Counter
 
 import pandas as pd
 import streamlit as st
-from sqlalchemy import create_engine
-from sqlalchemy.pool import NullPool
 
 from busqueda import asegurar_busqueda, limpiar
 from resaltar import SQL_REQUIERE_HOJA, TEXTO_CONTROL, marcar_pendientes
+from turso_db import MotorTurso, leer_sql_df
 
 # Configuración de la página (DEBE SER LO PRIMERO)
 st.set_page_config(page_title="Sistema de Revisión de Pagos", layout="wide")
-
-# Directorio base donde se encuentran las bases de datos
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
 ESTILO_PENDIENTE_HOJA = "background-color: rgba(255, 193, 7, 0.30)"
 ESTILO_MARCADO_USUARIO = "background-color: rgba(56, 189, 248, 0.32)"
@@ -29,12 +24,7 @@ st.markdown("""
 
 @st.cache_resource
 def conectar_db(db_name):
-    db_path = os.path.join(BASE_DIR, f"{db_name}.db")
-    engine = create_engine(
-        f"sqlite:///{db_path}",
-        connect_args={"check_same_thread": False},
-        poolclass=NullPool
-    )
+    engine = MotorTurso(db_name)
     asegurar_busqueda(engine)  # prepara la búsqueda sin tildes (la primera vez tarda unos segundos)
     return engine
 
@@ -74,7 +64,6 @@ def _variantes_orden_nombre(palabras):
     if len(palabras) == 1:
         return [palabras[0]]
     variantes = [" ".join(palabras)]
-    # Rotaciones de bloque (ej. [JUAN, QUISPE, QUISPE] -> [QUISPE, QUISPE, JUAN] y [QUISPE, JUAN, QUISPE])
     for corte in range(1, len(palabras)):
         invertida = " ".join(palabras[corte:] + palabras[:corte])
         if invertida not in variantes:
@@ -98,7 +87,6 @@ def _coincide_exacto_fila(row, frase_limpia, palabras_objetivo):
         if not val:
             continue
         tokens = val.split()
-        # Quitamos posibles terminaciones de CI al final si el texto tiene formato "NOMBRE CI 1234567 LP"
         if "CI" in tokens:
             idx_ci = tokens.index("CI")
             tokens_nombre = tokens[:idx_ci]
@@ -128,7 +116,7 @@ cuenta_seleccionada = st.sidebar.selectbox(
 try:
     engine = conectar_db(cuenta_seleccionada)
 except Exception as e:
-    st.error(f"Error al conectar con la base de datos local: {e}")
+    st.error(f"Error al conectar con Turso ({cuenta_seleccionada}): {e}")
     st.stop()
 
 # Encabezado principal
@@ -223,7 +211,7 @@ if palabras:
         where_clauses.append("(" + " AND ".join(condiciones_palabras) + ")")
 
 if solo_sin_hoja:
-    where_clauses.append(SQL_REQUIERE_HOJA)  # no cuenta pagos CPT ni con nombre en Participante
+    where_clauses.append(SQL_REQUIERE_HOJA)
 
 if tipo_filtro_monto == "Monto Exacto" and monto_buscado > 0:
     where_clauses.append("monto = ?")
@@ -249,7 +237,7 @@ with st.container():
         with engine.connect() as conn:
             if usar_filtro_exacto_memoria:
                 query_candidatos = f"SELECT * FROM pagos {where_sql}"
-                df_cand = pd.read_sql(query_candidatos, con=conn, params=tuple(params) if params else None)
+                df_cand = leer_sql_df(query_candidatos, conn, params=tuple(params) if params else None)
                 if not df_cand.empty:
                     mask_exacto = df_cand.apply(
                         lambda r: _coincide_exacto_fila(r, frase_limpia, palabras), axis=1
@@ -268,14 +256,14 @@ with st.container():
                 where_pend = (where_sql + " AND " if where_sql else "WHERE ") + SQL_REQUIERE_HOJA
                 query_pend = f"SELECT COUNT(*) FROM pagos {where_pend}"
 
-                df_totales = pd.read_sql(query_total, con=conn, params=tuple(params) if params else None)
+                df_totales = leer_sql_df(query_total, conn, params=tuple(params) if params else None)
                 total_registros = int(df_totales["total_registros"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_registros"].iloc[0]) else 0
                 monto_global = float(df_totales["total_monto"].iloc[0]) if not df_totales.empty and pd.notna(df_totales["total_monto"].iloc[0]) else 0.0
 
-                df_pend = pd.read_sql(query_pend, con=conn, params=tuple(params) if params else None)
+                df_pend = leer_sql_df(query_pend, conn, params=tuple(params) if params else None)
                 total_pend = int(df_pend.iloc[0, 0])
 
-                df = pd.read_sql(query_tabla, con=conn, params=tuple(params) if params else None) if total_registros > 0 else pd.DataFrame()
+                df = leer_sql_df(query_tabla, conn, params=tuple(params) if params else None) if total_registros > 0 else pd.DataFrame()
 
             c1, c2, c3 = st.columns(3)
             with c1:
@@ -343,7 +331,6 @@ with st.container():
                     key=f"tabla_pagos_{cuenta_seleccionada}_{solo_marcados}_{len(df_mostrar)}"
                 )
 
-                # Sincronizar marcas seleccionadas por el usuario
                 nuevas_marcas = set(claves_marcadas)
                 for _, r_ed in editada.iterrows():
                     k = _clave_fila(r_ed)

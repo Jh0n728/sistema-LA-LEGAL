@@ -1,0 +1,14 @@
+# Credenciales y secretos
+.streamlit/secrets.toml
+.env
+
+# Bases de datos locales y respaldos
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+
+# Caché y archivos pesados locales
+__pycache__/
+*.pyc
+*.exe
