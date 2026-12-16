@@ -6,3 +6,4 @@ pdfplumber
 pytesseract
 pillow
 libsql-client
+psycopg2-binary
